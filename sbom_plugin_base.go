@@ -359,7 +359,7 @@ func ownSourceFolder(basePath, folder string, analysisDoc codeclarity.Analysis) 
 		return "", errNoOwner
 	}
 	own := filepath.Join(analysisDoc.OrganizationId.String(), "projects", analysisDoc.ProjectId.String())
-	if !isWithin(own, folder) {
+	if !isBelow(own, folder) {
 		return "", errForeignSource
 	}
 
@@ -369,16 +369,17 @@ func ownSourceFolder(basePath, folder string, analysisDoc codeclarity.Analysis) 
 		return "", errSourceMissing
 	}
 	resolved, err := filepath.EvalSymlinks(filepath.Join(basePath, folder))
-	if err != nil || !isWithin(root, resolved) {
+	if err != nil || !isBelow(root, resolved) {
 		return "", errSourceMissing
 	}
 	return resolved, nil
 }
 
-// isWithin reports whether path is root or below it, comparing whole path components.
-func isWithin(root, path string) bool {
+// isBelow reports whether path is inside root, comparing whole path components.
+// The root itself is refused because it holds every checkout of the project.
+func isBelow(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
-	return err == nil && filepath.IsLocal(rel)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
 // handleFailure creates a failure result and stores it in the database

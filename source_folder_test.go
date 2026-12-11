@@ -32,7 +32,7 @@ func TestAnalysisReadsItsOwnFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := ownFolder(testOrganization, testProject)
-	for _, source := range []string{own + "/main", own + "/feature/login", own + "/0123abcd", own, own + "/a/../main"} {
+	for _, source := range []string{own + "/main", own + "/feature/login", own + "/0123abcd", own + "/a/../main"} {
 		want := mkdir(t, base, source)
 		if got, err := extract(t, base, ownedAnalysis("js-sbom", source)); err != nil || got != want {
 			t.Errorf("%s: got %q, %v", source, got, err)
@@ -40,18 +40,20 @@ func TestAnalysisReadsItsOwnFolder(t *testing.T) {
 	}
 }
 
-func TestAnalysisCannotReadAnotherFolder(t *testing.T) {
+func TestOnlyACheckoutOfTheProjectIsAccepted(t *testing.T) {
 	other := uuid.MustParse("33333333-3333-4333-8333-333333333333")
 	own := ownFolder(testOrganization, testProject)
 	cases := map[string]string{
-		"another organization":          ownFolder(other, testProject) + "/main",
-		"another project":               ownFolder(testOrganization, other) + "/main",
-		"sibling project prefix":        own + "-2/main",
-		"sibling organization prefix":   testOrganization.String() + "-2/projects/" + testProject.String() + "/main",
-		"parent folders":                own + "/../../../" + ownFolder(other, other) + "/main",
-		"only a parent folder":          "..",
-		"the whole volume":              ".",
-		"its organization's whole tree": testOrganization.String(),
+		"another id first":           ownFolder(other, testProject) + "/main",
+		"another id last":            ownFolder(testOrganization, other) + "/main",
+		"a longer last id":           own + "-2/main",
+		"a longer first id":          testOrganization.String() + "-2/projects/" + testProject.String() + "/main",
+		"relative folders":           own + "/../../../" + ownFolder(other, other) + "/main",
+		"only dots":                  "..",
+		"the download folder":        ".",
+		"the organization's folder":  testOrganization.String(),
+		"the project's folder":       own,
+		"the project's folder again": own + "/main/..",
 	}
 	for name, source := range cases {
 		for _, exists := range []bool{true, false} {
@@ -70,7 +72,7 @@ func TestAnalysisCannotReadAnotherFolder(t *testing.T) {
 	}
 }
 
-func TestAnalysisWithoutAnOwnerReadsNothing(t *testing.T) {
+func TestAnalysisNeedsAnOwner(t *testing.T) {
 	base := t.TempDir()
 	source := ownFolder(testOrganization, testProject) + "/main"
 	mkdir(t, base, source)
@@ -92,12 +94,12 @@ func TestAnalysisWithoutAnOwnerReadsNothing(t *testing.T) {
 	}
 }
 
-func TestLinkOutOfTheProjectReadsLikeAMissingFolder(t *testing.T) {
+func TestALinkedFolderReadsLikeAMissingOne(t *testing.T) {
 	base := t.TempDir()
 	own := mkdir(t, base, ownFolder(testOrganization, testProject))
-	foreign := mkdir(t, base, "other/projects/x/main")
-	for name, target := range map[string]string{"existing": foreign, "dangling": foreign + "-gone"} {
-		if err := os.Symlink(target, filepath.Join(own, name)); err != nil {
+	target := mkdir(t, base, "other/projects/x/main")
+	for name, to := range map[string]string{"existing": target, "dangling": target + "-gone"} {
+		if err := os.Symlink(to, filepath.Join(own, name)); err != nil {
 			t.Fatal(err)
 		}
 		_, err := extract(t, base, ownedAnalysis("js-sbom", ownFolder(testOrganization, testProject)+"/"+name))

@@ -142,7 +142,7 @@ func TestSBOMFailureReportsAReadableReason(t *testing.T) {
 			want:     "the project source could not be found",
 		},
 		{
-			name:     "project path outside the project",
+			name:     "a folder of another id",
 			analyzer: fakeAnalyzer{canAnalyze: true},
 			project:  "../other/main",
 			want:     "an analysis can only read its own project's source, start a new analysis",
