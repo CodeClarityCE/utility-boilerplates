@@ -3,6 +3,7 @@ package boilerplates
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	codeclarity "github.com/CodeClarityCE/utility-types/codeclarity_db"
 	"github.com/CodeClarityCE/utility-types/exceptions"
 	plugin_db "github.com/CodeClarityCE/utility-types/plugin_db"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
 
@@ -73,7 +75,7 @@ func (h *GenericSBOMHandler) performSBOMAnalysis(
 	// Extract project path from analysis configuration
 	projectPath, err := h.extractProjectPath(analysisDoc, config)
 	if err != nil {
-		return h.handleFailure(databases, dispatcherMessage, config, err, "the project source could not be found")
+		return h.handleFailure(databases, dispatcherMessage, config, err, sourceFailureReason(err))
 	}
 
 	// Without a root manifest, each subfolder project of this language is a workspace.
@@ -122,6 +124,9 @@ func (h *GenericSBOMHandler) performSBOMAnalysis(
 		"framework":    sbomOutput.GetFramework(),
 		"language":     h.Analyzer.GetLanguage(),
 		"workspaces":   workspaceNames(outputMap),
+	}
+	if skipped := skippedFolders(outputMap); len(skipped) > 0 {
+		response["skipped_folders"] = skipped
 	}
 
 	if sbomOutput.GetStatus() == codeclarity.FAILURE {
@@ -187,6 +192,9 @@ func (h *GenericSBOMHandler) analyzeSubfolders(
 		forEachWorkspace(outputMap, func(name string, workspace any) {
 			workspaces[path.Join(folder, name)] = workspace
 		})
+		for _, member := range skippedFolders(outputMap) {
+			skipped = append(skipped, SkippedFolder{Path: path.Join(folder, member.Path), Reason: member.Reason})
+		}
 		packageCount += h.Analyzer.GetDependencyCount(output)
 	}
 	slices.SortFunc(skipped, func(a, b SkippedFolder) int { return strings.Compare(a.Path, b.Path) })
@@ -237,6 +245,12 @@ func (h *GenericSBOMHandler) analyzeSubfolders(
 		"workspaces": response["workspaces"], "skipped_folders": skipped,
 	}).Info("SBOM analysis of subfolders done")
 	return response, status, nil
+}
+
+// skippedFolders returns the folders an analyzer lists under "skipped_folders" in its output.
+func skippedFolders(output map[string]any) []SkippedFolder {
+	skipped, _ := output["skipped_folders"].([]SkippedFolder)
+	return skipped
 }
 
 // forEachWorkspace calls fn for each entry of an SBOM output's workspaces map, whatever its value type.
@@ -313,12 +327,6 @@ func (h *GenericSBOMHandler) extractProjectPath(analysisDoc codeclarity.Analysis
 		return "", fmt.Errorf("analysis configuration not found for plugin %s", config.Name)
 	}
 
-	// Get download path from environment
-	basePath := os.Getenv("DOWNLOAD_PATH")
-	if basePath == "" {
-		basePath = "/private" // Default path
-	}
-
 	// Get project path from config
 	projectInterface, ok := messageData["project"]
 	if !ok || projectInterface == nil {
@@ -329,19 +337,61 @@ func (h *GenericSBOMHandler) extractProjectPath(analysisDoc codeclarity.Analysis
 	if !ok {
 		return "", fmt.Errorf("project path in analysis configuration is not a string")
 	}
-	projectPath := filepath.Join(basePath, project)
 
-	// Reject paths such as "../x" that leave the download directory.
-	if rel, err := filepath.Rel(basePath, projectPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("project path %q is outside the download path", project)
+	// Get download path from environment
+	basePath := os.Getenv("DOWNLOAD_PATH")
+	if basePath == "" {
+		basePath = "/private" // Default path
 	}
 
-	// Validate project path exists
-	if _, err := os.Stat(projectPath); os.IsNotExist(err) { //nolint:gosec // projectPath is checked to stay inside the download path above
-		return "", fmt.Errorf("project path does not exist: %s", projectPath)
+	return ownSourceFolder(basePath, project, analysisDoc)
+}
+
+var (
+	errNoOwner       = errors.New("the analysis has no organization or project")
+	errForeignSource = errors.New("the source folder is not the analysis's own")
+	errSourceMissing = errors.New("the source folder does not exist in the project")
+)
+
+// sourceFailureReason is the reason shown when the source folder cannot be read.
+func sourceFailureReason(err error) string {
+	switch {
+	case errors.Is(err, errNoOwner):
+		return "the analysis is not linked to an organization and a project, start a new analysis"
+	case errors.Is(err, errForeignSource):
+		return "an analysis can only read its own project's source, start a new analysis"
+	default:
+		return "the project source could not be found"
+	}
+}
+
+// ownSourceFolder resolves a folder under basePath, refusing any outside the project of the analysis row.
+func ownSourceFolder(basePath, folder string, analysisDoc codeclarity.Analysis) (string, error) {
+	if analysisDoc.OrganizationId == uuid.Nil || analysisDoc.ProjectId == nil || *analysisDoc.ProjectId == uuid.Nil {
+		return "", errNoOwner
+	}
+	own := filepath.Join(analysisDoc.OrganizationId.String(), "projects", analysisDoc.ProjectId.String())
+	if !isBelow(own, folder) {
+		return "", errForeignSource
 	}
 
-	return projectPath, nil
+	// A link that leaves the project is reported like a missing folder.
+	root, err := filepath.EvalSymlinks(filepath.Join(basePath, own))
+	if err != nil {
+		return "", errSourceMissing
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(basePath, folder))
+	if err != nil || !isBelow(root, resolved) {
+		return "", errSourceMissing
+	}
+	return resolved, nil
+}
+
+// isBelow reports whether path is inside root, comparing whole path components.
+// The root itself is refused because it holds every checkout of the project.
+func isBelow(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
 // handleFailure creates a failure result and stores it in the database

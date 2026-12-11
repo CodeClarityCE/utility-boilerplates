@@ -73,10 +73,31 @@ func (a fakeAnalyzer) DetectFramework(string) string          { return "" }
 func (a fakeAnalyzer) ConvertToMap(SBOMOutput) map[string]any { return a.output }
 func (a fakeAnalyzer) GetDependencyCount(SBOMOutput) int      { return 0 }
 
+var (
+	testOrganization = uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	testProject      = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+)
+
+func ownFolder(organization, project uuid.UUID) string {
+	return organization.String() + "/projects/" + project.String()
+}
+
+// ownedAnalysis is an analysis of the test project whose config names the given source folder.
+func ownedAnalysis(plugin string, source any) codeclarity.Analysis {
+	project := testProject
+	return codeclarity.Analysis{
+		Id:             uuid.New(),
+		OrganizationId: testOrganization,
+		ProjectId:      &project,
+		Config:         map[string]any{plugin: map[string]any{"project": source}},
+	}
+}
+
 func runHandler(t *testing.T, analyzer fakeAnalyzer, project string) (map[string]any, codeclarity.AnalysisStatus) {
 	t.Helper()
 	base := t.TempDir()
-	if err := os.Mkdir(filepath.Join(base, "project"), 0o750); err != nil {
+	own := ownFolder(testOrganization, testProject)
+	if err := os.MkdirAll(filepath.Join(base, own, "project"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DOWNLOAD_PATH", base)
@@ -88,7 +109,7 @@ func runHandler(t *testing.T, analyzer fakeAnalyzer, project string) (map[string
 		&PluginDatabases{Codeclarity: db},
 		types_amqp.DispatcherPluginMessage{AnalysisId: uuid.New()},
 		plugin_db.Plugin{Name: "php-sbom"},
-		codeclarity.Analysis{Config: map[string]any{"php-sbom": map[string]any{"project": project}}},
+		ownedAnalysis("php-sbom", own+"/"+project),
 	)
 	if err != nil {
 		t.Fatalf("StartAnalysis returned an error: %v", err)
@@ -121,10 +142,10 @@ func TestSBOMFailureReportsAReadableReason(t *testing.T) {
 			want:     "the project source could not be found",
 		},
 		{
-			name:     "project path outside the download path",
+			name:     "a folder of another id",
 			analyzer: fakeAnalyzer{canAnalyze: true},
-			project:  "..",
-			want:     "the project source could not be found",
+			project:  "../other/main",
+			want:     "an analysis can only read its own project's source, start a new analysis",
 		},
 		{
 			name:     "no manifest for the language",
@@ -183,6 +204,7 @@ type folderAnalyzer struct {
 	workspaces map[string][]string
 	failing    map[string]string
 	analysed   *[]string
+	skipped    map[string][]SkippedFolder
 }
 
 type folderOutput struct {
@@ -216,10 +238,14 @@ func (a folderAnalyzer) ConvertToMap(output SBOMOutput) map[string]any {
 	for _, w := range a.workspaces[folder] {
 		workspaces[w] = map[string]any{"dependencies": map[string]any{}}
 	}
-	return map[string]any{
+	result := map[string]any{
 		"workspaces":    workspaces,
 		"analysis_info": map[string]any{"status": "success", "package_manager": "NPM"},
 	}
+	if skipped := a.skipped[folder]; skipped != nil {
+		result["skipped_folders"] = skipped
+	}
+	return result
 }
 func (a folderAnalyzer) GetDependencyCount(output SBOMOutput) int {
 	return len(a.workspaces[output.(folderOutput).folder])
@@ -229,8 +255,9 @@ func (a folderAnalyzer) GetDependencyCount(output SBOMOutput) int {
 func runFolders(t *testing.T, analyzer folderAnalyzer, files ...string) (map[string]any, codeclarity.AnalysisStatus) {
 	t.Helper()
 	base := t.TempDir()
+	source := ownFolder(testOrganization, testProject) + "/project"
 	for _, f := range files {
-		path := filepath.Join(base, "project", f)
+		path := filepath.Join(base, source, f)
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +273,7 @@ func runFolders(t *testing.T, analyzer folderAnalyzer, files ...string) (map[str
 		&PluginDatabases{Codeclarity: db},
 		types_amqp.DispatcherPluginMessage{AnalysisId: uuid.New()},
 		plugin_db.Plugin{Name: "js-sbom"},
-		codeclarity.Analysis{Id: uuid.New(), Config: map[string]any{"js-sbom": map[string]any{"project": "project"}}},
+		ownedAnalysis("js-sbom", source),
 	)
 	if err != nil {
 		t.Fatalf("StartAnalysis returned an error: %v", err)
@@ -316,6 +343,35 @@ func TestSkippedSubfoldersAreReportedWithoutFailing(t *testing.T) {
 	if got, _ := result["skipped_folders"].([]SkippedFolder); !slices.Equal(got, want) {
 		t.Errorf("skipped_folders = %v, want %v", result["skipped_folders"], want)
 	}
+}
+
+func TestFoldersTheAnalyzerSkipsAreReported(t *testing.T) {
+	member := SkippedFolder{Path: "packages/b", Reason: "packages/b is not a folder"}
+	t.Run("root project", func(t *testing.T) {
+		analysed := []string{}
+		analyzer := folderAnalyzer{
+			workspaces: map[string][]string{"project": {"."}},
+			analysed:   &analysed,
+			skipped:    map[string][]SkippedFolder{"project": {member}},
+		}
+		result, status := runFolders(t, analyzer, "package.json", "yarn.lock")
+		if got, _ := result["skipped_folders"].([]SkippedFolder); status != codeclarity.SUCCESS || !slices.Equal(got, []SkippedFolder{member}) {
+			t.Errorf("status = %q, skipped_folders = %v", status, result["skipped_folders"])
+		}
+	})
+	t.Run("subfolder project", func(t *testing.T) {
+		analysed := []string{}
+		analyzer := folderAnalyzer{
+			workspaces: map[string][]string{"web": {"."}},
+			analysed:   &analysed,
+			skipped:    map[string][]SkippedFolder{"web": {member}},
+		}
+		result, status := runFolders(t, analyzer, "web/package.json", "web/yarn.lock")
+		want := []SkippedFolder{{Path: "web/packages/b", Reason: member.Reason}}
+		if got, _ := result["skipped_folders"].([]SkippedFolder); status != codeclarity.SUCCESS || !slices.Equal(got, want) {
+			t.Errorf("status = %q, skipped_folders = %v", status, result["skipped_folders"])
+		}
+	})
 }
 
 func TestEverySubfolderFailingFailsTheStep(t *testing.T) {
