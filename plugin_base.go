@@ -15,6 +15,7 @@ import (
 	amqp_helper "github.com/CodeClarityCE/utility-amqp-helper"
 	types_amqp "github.com/CodeClarityCE/utility-types/amqp"
 	codeclarity "github.com/CodeClarityCE/utility-types/codeclarity_db"
+	"github.com/CodeClarityCE/utility-types/exceptions"
 	plugin_db "github.com/CodeClarityCE/utility-types/plugin_db"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -185,7 +186,8 @@ func (pb *PluginBase) createCallbackWrapper(handler AnalysisHandler) func(any, p
 			}
 		}()
 
-		// Execute plugin-specific analysis
+		// Start with an empty error list, then execute plugin-specific analysis
+		exceptions.ResetErrors()
 		result, status, err := handler.StartAnalysis(pb.DB, dispatcherMessage, config, analysisDoc)
 		if err != nil {
 			pb.logError("Analysis failed", err)

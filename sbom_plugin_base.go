@@ -168,6 +168,8 @@ func (h *GenericSBOMHandler) analyzeSubfolders(
 	for _, folder := range subfolders {
 		folderLog := logrus.WithFields(logrus.Fields{"analysis_id": analysisDoc.Id.String(), "language": h.Analyzer.GetLanguage(), "folder": folder})
 		folderLog.Info("SBOM analysis of subfolder started")
+		// Each folder reports only its own errors
+		exceptions.ResetErrors()
 		output, err := h.Analyzer.AnalyzeProject(filepath.Join(projectPath, folder), analysisDoc.Id.String(), knowledgeDB)
 		if err != nil {
 			folderLog.WithError(err).Warn("SBOM analysis of subfolder failed")
