@@ -73,10 +73,31 @@ func (a fakeAnalyzer) DetectFramework(string) string          { return "" }
 func (a fakeAnalyzer) ConvertToMap(SBOMOutput) map[string]any { return a.output }
 func (a fakeAnalyzer) GetDependencyCount(SBOMOutput) int      { return 0 }
 
+var (
+	testOrganization = uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	testProject      = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+)
+
+func ownFolder(organization, project uuid.UUID) string {
+	return organization.String() + "/projects/" + project.String()
+}
+
+// ownedAnalysis is an analysis of the test project whose config names the given source folder.
+func ownedAnalysis(plugin string, source any) codeclarity.Analysis {
+	project := testProject
+	return codeclarity.Analysis{
+		Id:             uuid.New(),
+		OrganizationId: testOrganization,
+		ProjectId:      &project,
+		Config:         map[string]any{plugin: map[string]any{"project": source}},
+	}
+}
+
 func runHandler(t *testing.T, analyzer fakeAnalyzer, project string) (map[string]any, codeclarity.AnalysisStatus) {
 	t.Helper()
 	base := t.TempDir()
-	if err := os.Mkdir(filepath.Join(base, "project"), 0o750); err != nil {
+	own := ownFolder(testOrganization, testProject)
+	if err := os.MkdirAll(filepath.Join(base, own, "project"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DOWNLOAD_PATH", base)
@@ -88,7 +109,7 @@ func runHandler(t *testing.T, analyzer fakeAnalyzer, project string) (map[string
 		&PluginDatabases{Codeclarity: db},
 		types_amqp.DispatcherPluginMessage{AnalysisId: uuid.New()},
 		plugin_db.Plugin{Name: "php-sbom"},
-		codeclarity.Analysis{Config: map[string]any{"php-sbom": map[string]any{"project": project}}},
+		ownedAnalysis("php-sbom", own+"/"+project),
 	)
 	if err != nil {
 		t.Fatalf("StartAnalysis returned an error: %v", err)
@@ -121,10 +142,10 @@ func TestSBOMFailureReportsAReadableReason(t *testing.T) {
 			want:     "the project source could not be found",
 		},
 		{
-			name:     "project path outside the download path",
+			name:     "project path outside the project",
 			analyzer: fakeAnalyzer{canAnalyze: true},
-			project:  "..",
-			want:     "the project source could not be found",
+			project:  "../other/main",
+			want:     "an analysis can only read its own project's source, start a new analysis",
 		},
 		{
 			name:     "no manifest for the language",
@@ -229,8 +250,9 @@ func (a folderAnalyzer) GetDependencyCount(output SBOMOutput) int {
 func runFolders(t *testing.T, analyzer folderAnalyzer, files ...string) (map[string]any, codeclarity.AnalysisStatus) {
 	t.Helper()
 	base := t.TempDir()
+	source := ownFolder(testOrganization, testProject) + "/project"
 	for _, f := range files {
-		path := filepath.Join(base, "project", f)
+		path := filepath.Join(base, source, f)
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +268,7 @@ func runFolders(t *testing.T, analyzer folderAnalyzer, files ...string) (map[str
 		&PluginDatabases{Codeclarity: db},
 		types_amqp.DispatcherPluginMessage{AnalysisId: uuid.New()},
 		plugin_db.Plugin{Name: "js-sbom"},
-		codeclarity.Analysis{Id: uuid.New(), Config: map[string]any{"js-sbom": map[string]any{"project": "project"}}},
+		ownedAnalysis("js-sbom", source),
 	)
 	if err != nil {
 		t.Fatalf("StartAnalysis returned an error: %v", err)
