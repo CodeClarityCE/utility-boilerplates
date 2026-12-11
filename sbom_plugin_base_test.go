@@ -204,6 +204,7 @@ type folderAnalyzer struct {
 	workspaces map[string][]string
 	failing    map[string]string
 	analysed   *[]string
+	skipped    map[string][]SkippedFolder
 }
 
 type folderOutput struct {
@@ -237,10 +238,14 @@ func (a folderAnalyzer) ConvertToMap(output SBOMOutput) map[string]any {
 	for _, w := range a.workspaces[folder] {
 		workspaces[w] = map[string]any{"dependencies": map[string]any{}}
 	}
-	return map[string]any{
+	result := map[string]any{
 		"workspaces":    workspaces,
 		"analysis_info": map[string]any{"status": "success", "package_manager": "NPM"},
 	}
+	if skipped := a.skipped[folder]; skipped != nil {
+		result["skipped_folders"] = skipped
+	}
+	return result
 }
 func (a folderAnalyzer) GetDependencyCount(output SBOMOutput) int {
 	return len(a.workspaces[output.(folderOutput).folder])
@@ -338,6 +343,35 @@ func TestSkippedSubfoldersAreReportedWithoutFailing(t *testing.T) {
 	if got, _ := result["skipped_folders"].([]SkippedFolder); !slices.Equal(got, want) {
 		t.Errorf("skipped_folders = %v, want %v", result["skipped_folders"], want)
 	}
+}
+
+func TestFoldersTheAnalyzerSkipsAreReported(t *testing.T) {
+	member := SkippedFolder{Path: "packages/b", Reason: "packages/b is not a folder"}
+	t.Run("root project", func(t *testing.T) {
+		analysed := []string{}
+		analyzer := folderAnalyzer{
+			workspaces: map[string][]string{"project": {"."}},
+			analysed:   &analysed,
+			skipped:    map[string][]SkippedFolder{"project": {member}},
+		}
+		result, status := runFolders(t, analyzer, "package.json", "yarn.lock")
+		if got, _ := result["skipped_folders"].([]SkippedFolder); status != codeclarity.SUCCESS || !slices.Equal(got, []SkippedFolder{member}) {
+			t.Errorf("status = %q, skipped_folders = %v", status, result["skipped_folders"])
+		}
+	})
+	t.Run("subfolder project", func(t *testing.T) {
+		analysed := []string{}
+		analyzer := folderAnalyzer{
+			workspaces: map[string][]string{"web": {"."}},
+			analysed:   &analysed,
+			skipped:    map[string][]SkippedFolder{"web": {member}},
+		}
+		result, status := runFolders(t, analyzer, "web/package.json", "web/yarn.lock")
+		want := []SkippedFolder{{Path: "web/packages/b", Reason: member.Reason}}
+		if got, _ := result["skipped_folders"].([]SkippedFolder); status != codeclarity.SUCCESS || !slices.Equal(got, want) {
+			t.Errorf("status = %q, skipped_folders = %v", status, result["skipped_folders"])
+		}
+	})
 }
 
 func TestEverySubfolderFailingFailsTheStep(t *testing.T) {

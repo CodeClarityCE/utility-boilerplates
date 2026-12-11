@@ -125,6 +125,9 @@ func (h *GenericSBOMHandler) performSBOMAnalysis(
 		"language":     h.Analyzer.GetLanguage(),
 		"workspaces":   workspaceNames(outputMap),
 	}
+	if skipped := skippedFolders(outputMap); len(skipped) > 0 {
+		response["skipped_folders"] = skipped
+	}
 
 	if sbomOutput.GetStatus() == codeclarity.FAILURE {
 		reason := latestPublicError(outputMap)
@@ -189,6 +192,9 @@ func (h *GenericSBOMHandler) analyzeSubfolders(
 		forEachWorkspace(outputMap, func(name string, workspace any) {
 			workspaces[path.Join(folder, name)] = workspace
 		})
+		for _, member := range skippedFolders(outputMap) {
+			skipped = append(skipped, SkippedFolder{Path: path.Join(folder, member.Path), Reason: member.Reason})
+		}
 		packageCount += h.Analyzer.GetDependencyCount(output)
 	}
 	slices.SortFunc(skipped, func(a, b SkippedFolder) int { return strings.Compare(a.Path, b.Path) })
@@ -239,6 +245,12 @@ func (h *GenericSBOMHandler) analyzeSubfolders(
 		"workspaces": response["workspaces"], "skipped_folders": skipped,
 	}).Info("SBOM analysis of subfolders done")
 	return response, status, nil
+}
+
+// skippedFolders returns the folders an analyzer lists under "skipped_folders" in its output.
+func skippedFolders(output map[string]any) []SkippedFolder {
+	skipped, _ := output["skipped_folders"].([]SkippedFolder)
+	return skipped
 }
 
 // forEachWorkspace calls fn for each entry of an SBOM output's workspaces map, whatever its value type.
