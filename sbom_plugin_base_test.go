@@ -252,7 +252,7 @@ func (a folderAnalyzer) GetDependencyCount(output SBOMOutput) int {
 }
 
 // runFolders runs a JavaScript SBOM step over a project laid out with the given files.
-func runFolders(t *testing.T, analyzer folderAnalyzer, files ...string) (map[string]any, codeclarity.AnalysisStatus) {
+func runFolders(t *testing.T, analyzer SBOMAnalyzer, files ...string) (map[string]any, codeclarity.AnalysisStatus) {
 	t.Helper()
 	base := t.TempDir()
 	source := ownFolder(testOrganization, testProject) + "/project"
