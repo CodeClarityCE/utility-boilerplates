@@ -3,9 +3,9 @@ module github.com/CodeClarityCE/utility-boilerplates
 go 1.27.5
 
 require (
-	github.com/CodeClarityCE/utility-amqp-helper v0.0.26-alpha
-	github.com/CodeClarityCE/utility-dbhelper v0.0.29-alpha
-	github.com/CodeClarityCE/utility-types v0.0.33-alpha
+	github.com/CodeClarityCE/utility-amqp-helper v0.0.27-alpha
+	github.com/CodeClarityCE/utility-dbhelper v0.0.30-alpha
+	github.com/CodeClarityCE/utility-types v0.0.34-alpha
 	github.com/google/uuid v1.6.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rabbitmq/amqp091-go v1.17.0
